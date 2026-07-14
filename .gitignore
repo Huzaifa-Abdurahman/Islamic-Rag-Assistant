@@ -9,6 +9,10 @@ chroma_db_backup_before_cleanup/
 ingest_state.db
 .env
 .env.*
+!.env.example
+.venv/
+venv/
+.chat_history/
 node_modules/
 .next/
 dist/

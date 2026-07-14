@@ -7,6 +7,7 @@ import base64
 import os
 import streamlit as st
 from config import INTENT_META, INTENT_GENERAL
+from ui.format_answer import format_answer_html, escape_user_html
 
 
 def get_logo_b64() -> str | None:
@@ -51,7 +52,7 @@ def render_banner(session_title: str, db_ready: bool,
         </div>
         <div class="banner-badges">
             <div class="badge">
-                <div class="dot {'dot-green' if db_ready  else 'dot-red'}"></div> ChromaDB
+                <div class="dot {'dot-green' if db_ready  else 'dot-red'}"></div> Vector DB
             </div>
             <div class="badge">
                 <div class="dot {'dot-green' if llm_ready else 'dot-red'}"></div> Groq LLM
@@ -221,7 +222,7 @@ def render_messages(messages: list):
         role = str(msg.get("role", ""))
 
         if role == "user":
-            content = str(msg.get("content", ""))
+            content = escape_user_html(str(msg.get("content", "")))
             st.markdown(f"""
             <div class="msg-user-row">
                 <div class="msg-user-bubble">{content}</div>
@@ -245,7 +246,8 @@ def render_messages(messages: list):
                 intent, ("💬", "General", "intent-general")
             )
 
-            src_html  = _build_source_cards(sources)
+            src_html   = _build_source_cards(sources)
+            answer_html = format_answer_html(content)
 
             lang_html = ""
             if lang and lang != "english":
@@ -264,14 +266,11 @@ def render_messages(messages: list):
             if meta:
                 n_src  = meta.get("n_sources", "?")
                 avg_sc = meta.get("avg_score", "?")
-                n_q    = meta.get("n_queries", "?")
                 footer = f"""
                 <div class="ans-footer">
                     {lang_html}
                     <span class="af-chip">📚 {n_src} sources</span>
                     <span class="af-chip">📈 {avg_sc} avg match</span>
-                    <span class="af-chip">🔍 {n_q} queries</span>
-                    <span class="af-chip">🤖 Llama 3.3 70B · T=0.0</span>
                 </div>"""
 
             st.markdown(f"""
@@ -279,7 +278,7 @@ def render_messages(messages: list):
                 <div class="bot-avatar">{av}</div>
                 <div class="msg-bot-bubble">
                     <div class="intent-badge {css}">{icon}&nbsp;{label}</div>
-                    <div class="answer-body">{content}</div>
+                    <div class="answer-body">{answer_html}</div>
                     {src_html}
                     {footer}
                 </div>
@@ -325,7 +324,7 @@ def render_sidebar(session_id: str, session_title: str,
         <div class="sb-logo">{av}</div>
         <div>
             <div class="sb-title">Islamic Assistant</div>
-            <div class="sb-sub">LangChain · Groq · ChromaDB</div>
+            <div class="sb-sub">LangChain · Groq · Pinecone</div>
         </div>
     </div>
     """, unsafe_allow_html=True)
@@ -334,11 +333,16 @@ def render_sidebar(session_id: str, session_title: str,
     if st.button("＋  New Conversation", use_container_width=True):
         return "new_chat"
 
-    st.markdown('<div class="sec-label">Recent Chats</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="sec-label">Your Chats '
+        '<span style="font-weight:500;text-transform:none;letter-spacing:0">'
+        '(private to this browser)</span></div>',
+        unsafe_allow_html=True,
+    )
     if not all_chats:
         st.markdown(
             '<div style="font-size:12px;color:var(--text3);padding:8px 18px">'
-            'No saved chats yet</div>',
+            'No saved chats yet — only you can see your history</div>',
             unsafe_allow_html=True
         )
     else:
@@ -374,7 +378,7 @@ def render_sidebar(session_id: str, session_title: str,
     st.markdown("---")
     st.markdown(f"""
     <div style="font-size:11px;color:var(--text3);padding:4px 8px;line-height:2.2">
-        {'✅' if db_ready  else '❌'} ChromaDB — {db_count:,} docs<br>
+        {'✅' if db_ready  else '❌'} Vector DB — {db_count:,} docs<br>
         {'✅' if llm_ready else '❌'} Groq LLM (Llama 3.3 70B · T=0.0)<br>
         {'✅' if dynamo_ok else '⚠️'} DynamoDB<br>
         ✅ 2-Stage Hybrid Retrieval<br>

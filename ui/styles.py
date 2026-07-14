@@ -175,21 +175,52 @@ section[data-testid="stSidebar"] > div {
 
 /* ── ANSWER BODY ── */
 .answer-body {
-    font-size: 14px; line-height: 1.9; color: var(--text1);
-    white-space: pre-wrap; word-break: break-word;
+    font-size: 14px; line-height: 1.85; color: var(--text1);
+    word-break: break-word;
 }
 .answer-body strong, .answer-body b {
     color: var(--text1); font-weight: 600;
 }
 .answer-body em { color: var(--text2); }
+.answer-body code {
+    font-family: 'DM Mono', monospace;
+    font-size: 12px;
+    background: var(--surface3);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 1px 6px;
+}
+.ans-card {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin: 0 0 12px;
+}
+.ans-card:last-child { margin-bottom: 0; }
+.ans-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    color: var(--text3);
+    margin: 10px 0 6px;
+}
+.ans-card > .ans-label:first-child { margin-top: 0; }
+.ans-text {
+    font-size: 14px;
+    line-height: 1.8;
+    color: var(--text1);
+    margin: 0 0 6px;
+}
 .arabic-text {
     font-family: 'Amiri', serif;
-    font-size: 18px; line-height: 2.2;
+    font-size: 20px; line-height: 2.15;
     direction: rtl; text-align: right;
     color: var(--text1);
-    background: linear-gradient(135deg, rgba(34,197,94,0.04), rgba(22,163,74,0.02));
+    background: linear-gradient(135deg, rgba(34,197,94,0.06), rgba(22,163,74,0.02));
     border-right: 3px solid var(--green);
-    padding: 10px 14px; border-radius: 6px;
+    padding: 12px 16px; border-radius: 8px;
     margin: 8px 0;
 }
 .transliteration {

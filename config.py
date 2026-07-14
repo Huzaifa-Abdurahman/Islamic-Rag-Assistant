@@ -3,8 +3,15 @@ config.py — Central configuration for Islamic RAG Assistant
 """
 import os
 
-CHROMA_PATH      = "./chroma_db"
-COLLECTION_NAME  = "islamic_texts"
+CHROMA_PATH      = os.getenv("CHROMA_PATH", "./chroma_db")
+COLLECTION_NAME  = os.getenv("CHROMA_COLLECTION", "islamic_texts")
+
+# Vector backend: "pinecone" (default) or "chroma"
+VECTOR_BACKEND   = os.getenv("VECTOR_BACKEND", "pinecone").strip().lower()
+PINECONE_INDEX   = os.getenv("PINECONE_INDEX", "islamic-texts")
+PINECONE_CLOUD   = os.getenv("PINECONE_CLOUD", "aws")
+PINECONE_REGION  = os.getenv("PINECONE_REGION", "us-east-1")
+
 LLM_MODEL        = "llama-3.3-70b-versatile"
 LLM_TEMPERATURE  = 0.0
 LLM_MAX_TOKENS   = 2000

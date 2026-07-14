@@ -1,33 +1,144 @@
 """
 retriever.py — 2-stage hybrid retrieval engine.
-Stage 1: Metadata-filtered vector search (NO global retrieval)
+Stage 1: Metadata-filtered vector search (Pinecone primary, Chroma fallback)
 Stage 2: Re-rank by keyword overlap + source quality + grade + semantic score
 
 ZERO HALLUCINATION — only returns verified database content.
 """
+from __future__ import annotations
+
+import os
 import re
-import chromadb
+
+from pathlib import Path
+
 from chromadb.utils import embedding_functions
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parent / ".env")
+load_dotenv()  # also allow process cwd / shell env
+
 from config import (
     CHROMA_PATH, COLLECTION_NAME, MIN_SCORE_THRESHOLD,
     MIN_CHUNK_LENGTH, NOISE_PATTERNS, MAX_CONTEXT_CHARS,
     INTENT_TYPE_FILTER, SOURCE_PRIORITY, GRADE_SCORES,
     INTENT_FIQH, INTENT_DUA, INTENT_HADITH,
-    INTENT_QURAN, INTENT_TAFSEER, INTENT_MIXED
+    INTENT_QURAN, INTENT_TAFSEER, INTENT_MIXED, INTENT_GENERAL,
+    VECTOR_BACKEND, PINECONE_INDEX,
 )
 
 _collection = None
+_pinecone_index = None
+_embedder = None
+_active_backend: str | None = None
+
+
+def _get_embedder():
+    """
+    Query embedder must match ingest: all-MiniLM-L6-v2 (384-d).
+    Prefer Chroma DefaultEmbeddingFunction; fall back to sentence-transformers
+    when onnxruntime is broken (common on some Windows / Python builds).
+    """
+    global _embedder
+    if _embedder is not None:
+        return _embedder
+
+    # Probe Chroma ONNX embedder
+    try:
+        ef = embedding_functions.DefaultEmbeddingFunction()
+        _ = ef(["ping"])
+        _embedder = ("chroma", ef)
+        return _embedder
+    except Exception:
+        pass
+
+    from sentence_transformers import SentenceTransformer
+    model = SentenceTransformer("all-MiniLM-L6-v2")
+    _embedder = ("st", model)
+    return _embedder
+
+
+def _embed_query(text: str) -> list[float]:
+    kind, engine = _get_embedder()
+    if kind == "chroma":
+        vecs = engine([text])
+        return [float(x) for x in vecs[0]]
+    vec = engine.encode(text, normalize_embeddings=False)
+    return [float(x) for x in vec]
 
 
 def get_collection():
+    """Lazy Chroma collection (fallback / legacy)."""
     global _collection
     if _collection is None:
-        ef = embedding_functions.DefaultEmbeddingFunction()
+        import chromadb
+        ef = _get_embedder()
         client = chromadb.PersistentClient(path=CHROMA_PATH)
         _collection = client.get_collection(
             name=COLLECTION_NAME, embedding_function=ef
         )
     return _collection
+
+
+def get_pinecone_index():
+    """Lazy Pinecone index handle."""
+    global _pinecone_index
+    if _pinecone_index is None:
+        from pinecone import Pinecone
+        api_key = os.getenv("PINECONE_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError("PINECONE_API_KEY missing")
+        pc = Pinecone(api_key=api_key)
+        _pinecone_index = pc.Index(PINECONE_INDEX)
+    return _pinecone_index
+
+
+def _resolve_backend() -> str:
+    """Pick pinecone or chroma once; prefer configured backend."""
+    global _active_backend
+    if _active_backend:
+        return _active_backend
+
+    prefer = VECTOR_BACKEND if VECTOR_BACKEND in ("pinecone", "chroma") else "pinecone"
+
+    if prefer == "pinecone":
+        try:
+            idx = get_pinecone_index()
+            stats = idx.describe_index_stats()
+            total = getattr(stats, "total_vector_count", None)
+            if total is None and isinstance(stats, dict):
+                total = stats.get("total_vector_count", 0)
+            if int(total or 0) > 0:
+                _active_backend = "pinecone"
+                return _active_backend
+        except Exception:
+            pass
+        # Fall back to Chroma if available
+        try:
+            col = get_collection()
+            if col.count() > 0:
+                _active_backend = "chroma"
+                return _active_backend
+        except Exception:
+            pass
+        _active_backend = "pinecone"  # keep attempted backend for error reporting
+        return _active_backend
+
+    # prefer chroma
+    try:
+        col = get_collection()
+        if col.count() > 0:
+            _active_backend = "chroma"
+            return _active_backend
+    except Exception:
+        pass
+    try:
+        get_pinecone_index()
+        _active_backend = "pinecone"
+        return _active_backend
+    except Exception:
+        _active_backend = "chroma"
+        return _active_backend
 
 
 # ═══════════════════════════════════════════════════════
@@ -49,12 +160,34 @@ def _validate_chunk(doc: str, meta: dict) -> bool:
     return True
 
 
+def _build_pinecone_filter(intent: str, source_filter: str) -> dict | None:
+    """Pinecone metadata filter (same intent rules as before)."""
+    ui_map = {
+        "Hadith Only":       {"type": {"$eq": "hadith"}},
+        "Quran Only":        {"type": {"$eq": "quran"}},
+        "Dua Only":          {"type": {"$eq": "dua"}},
+        "Hadith Qudsi Only": {"type": {"$eq": "hadith_qudsi"}},
+        "Tafseer Only":      {"type": {"$eq": "tafseer"}},
+        "Fiqh Only":         {"type": {"$eq": "fiqh"}},
+    }
+    if source_filter in ui_map:
+        return ui_map[source_filter]
+
+    if intent == INTENT_DUA:
+        return {"type": {"$eq": "dua"}}
+    if intent == INTENT_QURAN:
+        return {"type": {"$eq": "quran"}}
+    if intent == INTENT_TAFSEER:
+        return {"type": {"$in": ["tafseer", "quran"]}}
+    if intent == INTENT_HADITH:
+        return {"type": {"$in": ["hadith", "hadith_qudsi"]}}
+    if intent == INTENT_FIQH:
+        return {"type": {"$in": ["fiqh", "hadith"]}}
+    return None
+
+
 def _build_where_filter(intent: str, source_filter: str) -> dict | None:
-    """
-    Build strict ChromaDB metadata filter.
-    NEVER returns None for typed intents — always filter.
-    """
-    # UI filter overrides everything
+    """ChromaDB metadata filter (legacy fallback)."""
     ui_map = {
         "Hadith Only":       {"type": "hadith"},
         "Quran Only":        {"type": "quran"},
@@ -66,28 +199,35 @@ def _build_where_filter(intent: str, source_filter: str) -> dict | None:
     if source_filter in ui_map:
         return ui_map[source_filter]
 
-    # DUA: absolute strict — ONLY dua type
     if intent == INTENT_DUA:
         return {"type": "dua"}
-
-    # QURAN: only quran type
     if intent == INTENT_QURAN:
         return {"type": "quran"}
-
-    # TAFSEER: tafseer + quran
     if intent == INTENT_TAFSEER:
         return {"$or": [{"type": "tafseer"}, {"type": "quran"}]}
-
-    # HADITH: hadith + hadith_qudsi
     if intent == INTENT_HADITH:
         return {"$or": [{"type": "hadith"}, {"type": "hadith_qudsi"}]}
-
-    # FIQH: fiqh first, hadith as support
     if intent == INTENT_FIQH:
         return {"$or": [{"type": "fiqh"}, {"type": "hadith"}]}
-
-    # MIXED / GENERAL: no filter (all sources)
     return None
+
+
+def _chunk_from_meta(doc: str, meta: dict, score: float) -> dict:
+    return {
+        "text":          doc,
+        "source":        str(meta.get("source", "Unknown")),
+        "hadith_number": str(meta.get("hadith_number",
+                             meta.get("idInBook",
+                             meta.get("number", "?")))),
+        "grade":         str(meta.get("grade", "")),
+        "type":          str(meta.get("type", "text")),
+        "score":         score,
+        "chapter":       str(meta.get("chapter",
+                             meta.get("chapter_name", ""))),
+        "has_arabic":    str(meta.get("has_arabic", "no")),
+        "surah":         str(meta.get("surah", "")),
+        "ayah":          str(meta.get("ayah", "")),
+    }
 
 
 # ═══════════════════════════════════════════════════════
@@ -95,7 +235,6 @@ def _build_where_filter(intent: str, source_filter: str) -> dict | None:
 # ═══════════════════════════════════════════════════════
 
 def _keyword_overlap_score(text: str, query: str) -> float:
-    """Score how many query keywords appear in the chunk text."""
     query_words = set(re.findall(r'\b\w{3,}\b', query.lower()))
     text_words  = set(re.findall(r'\b\w{3,}\b', text.lower()))
     if not query_words:
@@ -105,10 +244,8 @@ def _keyword_overlap_score(text: str, query: str) -> float:
 
 
 def _exact_phrase_score(text: str, query: str) -> float:
-    """Boost if exact phrase from query appears in text."""
     q = query.lower().strip()
     t = text.lower()
-    # Check 3+ word phrases
     words = q.split()
     if len(words) >= 3:
         for i in range(len(words) - 2):
@@ -119,37 +256,30 @@ def _exact_phrase_score(text: str, query: str) -> float:
 
 
 def _source_quality_score(chunk: dict, intent: str) -> float:
-    """Score based on source type priority and hadith grade."""
     score = 0.0
     ctype = chunk.get("type", "")
     grade = str(chunk.get("grade", "")).lower().strip()
 
-    # Source type priority boost
     priority = SOURCE_PRIORITY.get(ctype, 7)
-    score += (8 - priority) * 2.0   # lower priority number = higher score
+    score += (8 - priority) * 2.0
 
-    # Intent type match boost — strict separation
     expected = INTENT_TYPE_FILTER.get(intent, [])
     if expected and ctype in expected:
-        # Primary match (first in list = most preferred)
         if ctype == expected[0]:
             score += 20.0
         else:
             score += 8.0
     elif expected and ctype not in expected:
-        score -= 15.0   # hard penalty for wrong type
+        score -= 15.0
 
-    # Grade boost
     for grade_key, grade_boost in GRADE_SCORES.items():
         if grade_key in grade:
             score += grade_boost
             break
 
-    # Arabic content boost
     if chunk.get("has_arabic") == "yes":
         score += 3.0
 
-    # Completeness boost
     text_len = len(chunk.get("text", ""))
     if text_len > 500:
         score += 3.0
@@ -162,14 +292,6 @@ def _source_quality_score(chunk: dict, intent: str) -> float:
 
 
 def _rerank(chunks: list, original_query: str, intent: str) -> list:
-    """
-    Stage 2 re-ranking combining:
-    - Semantic similarity score (from vector search)
-    - Keyword overlap score
-    - Exact phrase match score
-    - Source quality + type priority score
-    - Grade score
-    """
     for c in chunks:
         semantic  = c["score"]
         keyword   = _keyword_overlap_score(c["text"], original_query)
@@ -182,7 +304,6 @@ def _rerank(chunks: list, original_query: str, intent: str) -> list:
 
 
 def _deduplicate(chunks: list) -> list:
-    """Remove duplicates by Arabic fingerprint or source+ref."""
     seen_arabic = set()
     seen_ref    = set()
     out = []
@@ -205,31 +326,62 @@ def _deduplicate(chunks: list) -> list:
 
 
 # ═══════════════════════════════════════════════════════
-#  MAIN SEARCH FUNCTION
+#  STAGE 1 — BACKEND QUERIES
 # ═══════════════════════════════════════════════════════
 
-def search(queries: list, intent: str, n: int = 7,
-           source_filter: str = "All Sources") -> list:
-    """
-    2-stage hybrid retrieval:
-    Stage 1 — metadata-filtered vector search (top 20 candidates)
-    Stage 2 — re-rank by keyword + quality + grade + semantic score → top n
+def _search_pinecone(queries: list, intent: str, n_candidates: int,
+                     source_filter: str, seen_fp: dict) -> None:
+    index = get_pinecone_index()
+    filt = _build_pinecone_filter(intent, source_filter)
 
-    Returns empty list if nothing passes validation thresholds.
-    """
-    try:
-        col = get_collection()
-    except Exception:
-        return []
+    for query in queries:
+        try:
+            vector = _embed_query(query)
+        except Exception:
+            continue
 
-    total = col.count()
-    if total == 0:
-        return []
+        kwargs = dict(
+            vector=vector,
+            top_k=n_candidates,
+            include_metadata=True,
+        )
+        if filt:
+            kwargs["filter"] = filt
 
-    # Stage 1: retrieve more candidates for re-ranking
-    n_candidates = min(20, total)
+        try:
+            results = index.query(**kwargs)
+        except Exception:
+            if intent in (INTENT_MIXED, INTENT_GENERAL, "general") and filt:
+                kwargs.pop("filter", None)
+                try:
+                    results = index.query(**kwargs)
+                except Exception:
+                    continue
+            else:
+                continue
+
+        matches = getattr(results, "matches", None) or []
+        for m in matches:
+            meta = dict(getattr(m, "metadata", None) or {})
+            doc = meta.pop("text", "") or ""
+            # Pinecone cosine similarity → same 0–100 scale as Chroma path
+            raw = float(getattr(m, "score", 0.0) or 0.0)
+            score = round(raw * 100, 1)
+
+            if score < MIN_SCORE_THRESHOLD:
+                continue
+            if not _validate_chunk(doc, meta):
+                continue
+
+            fp = doc[:100].strip()
+            if fp not in seen_fp or score > seen_fp[fp]["score"]:
+                seen_fp[fp] = _chunk_from_meta(doc, meta, score)
+
+
+def _search_chroma(queries: list, intent: str, n_candidates: int,
+                   source_filter: str, seen_fp: dict) -> None:
+    col = get_collection()
     where = _build_where_filter(intent, source_filter)
-    seen_fp: dict = {}
 
     for query in queries:
         kwargs = dict(
@@ -243,8 +395,7 @@ def search(queries: list, intent: str, n: int = 7,
         try:
             results = col.query(**kwargs)
         except Exception:
-            # If filter matched nothing, retry without filter only for mixed/general
-            if intent in (INTENT_MIXED, "general"):
+            if intent in (INTENT_MIXED, INTENT_GENERAL, "general"):
                 kwargs.pop("where", None)
                 try:
                     results = col.query(**kwargs)
@@ -260,59 +411,54 @@ def search(queries: list, intent: str, n: int = 7,
         for doc, dist, meta in zip(docs, distances, metadatas):
             if not isinstance(meta, dict):
                 meta = {}
-
             score = round((1 - dist) * 100, 1)
-
-            # Hard minimum threshold
             if score < MIN_SCORE_THRESHOLD:
                 continue
-
-            # Strict validation
             if not _validate_chunk(doc, meta):
                 continue
-
             fp = doc[:100].strip()
             if fp not in seen_fp or score > seen_fp[fp]["score"]:
-                seen_fp[fp] = {
-                    "text":          doc,
-                    "source":        str(meta.get("source", "Unknown")),
-                    "hadith_number": str(meta.get("hadith_number",
-                                         meta.get("idInBook",
-                                         meta.get("number", "?")))),
-                    "grade":         str(meta.get("grade", "")),
-                    "type":          str(meta.get("type", "text")),
-                    "score":         score,
-                    "chapter":       str(meta.get("chapter",
-                                         meta.get("chapter_name", ""))),
-                    "has_arabic":    str(meta.get("has_arabic", "no")),
-                    "surah":         str(meta.get("surah", "")),
-                    "ayah":          str(meta.get("ayah", "")),
-                }
+                seen_fp[fp] = _chunk_from_meta(doc, meta, score)
+
+
+# ═══════════════════════════════════════════════════════
+#  MAIN SEARCH FUNCTION
+# ═══════════════════════════════════════════════════════
+
+def search(queries: list, intent: str, n: int = 7,
+           source_filter: str = "All Sources") -> list:
+    """
+    2-stage hybrid retrieval:
+    Stage 1 — metadata-filtered vector search (top 20 candidates)
+    Stage 2 — re-rank by keyword + quality + grade + semantic score → top n
+    """
+    backend = _resolve_backend()
+    seen_fp: dict = {}
+    n_candidates = 20
+
+    try:
+        if backend == "pinecone":
+            _search_pinecone(queries, intent, n_candidates, source_filter, seen_fp)
+        else:
+            col = get_collection()
+            if col.count() == 0:
+                return []
+            n_candidates = min(20, col.count())
+            _search_chroma(queries, intent, n_candidates, source_filter, seen_fp)
+    except Exception:
+        return []
 
     if not seen_fp:
         return []
 
     candidates = list(seen_fp.values())
-
-    # Stage 2: re-rank top 20 candidates
     candidates = _rerank(candidates, queries[0], intent)
-
-    # Deduplication
     candidates = _deduplicate(candidates)
-
     return candidates[:n]
 
 
-# ═══════════════════════════════════════════════════════
-#  CONTEXT FORMATTING — SEPARATED BY TYPE
-# ═══════════════════════════════════════════════════════
-
 def format_context(chunks: list) -> str:
-    """
-    Format retrieved chunks separated by type.
-    This prevents semantic contamination between source types.
-    """
-    # Group by type
+    """Format retrieved chunks separated by type."""
     groups = {}
     for c in chunks:
         t = c.get("type", "text")
@@ -327,7 +473,6 @@ def format_context(chunks: list) -> str:
         "dua":          "DUA / DHIKR CONTEXT",
     }
 
-    # Priority order for display
     type_order = ["quran", "tafseer", "hadith_qudsi", "hadith", "fiqh", "dua"]
     remaining  = [t for t in groups if t not in type_order]
 
@@ -369,7 +514,24 @@ def format_context(chunks: list) -> str:
 
 def db_stats() -> dict:
     try:
+        backend = _resolve_backend()
+        if backend == "pinecone":
+            idx = get_pinecone_index()
+            stats = idx.describe_index_stats()
+            total = getattr(stats, "total_vector_count", None)
+            if total is None and isinstance(stats, dict):
+                total = stats.get("total_vector_count", 0)
+            return {
+                "total": int(total or 0),
+                "ready": int(total or 0) > 0,
+                "backend": "pinecone",
+                "index": PINECONE_INDEX,
+            }
         col = get_collection()
-        return {"total": col.count(), "ready": True}
+        return {
+            "total": col.count(),
+            "ready": True,
+            "backend": "chroma",
+        }
     except Exception as e:
-        return {"total": 0, "ready": False, "error": str(e)}
+        return {"total": 0, "ready": False, "error": str(e), "backend": VECTOR_BACKEND}

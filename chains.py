@@ -33,17 +33,19 @@ _HADITH_PROMPT = PromptTemplate(
     template=_ZERO_HAL_RULES + """
 You are presenting authentic hadith from the retrieved database. Present ONLY what is in the sources.
 
-OUTPUT FORMAT — repeat this block for each relevant hadith found:
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+OUTPUT FORMAT — repeat this block for each relevant hadith found.
+Use plain markdown only. Do NOT use box-drawing characters, code fences, or ASCII art.
+
 **Hadith:**
 [paste exact English text from source — never paraphrase]
 
 **Arabic Text:**
-[paste [Arabic] block exactly if present — omit section if not in source]
+[paste Arabic exactly if present — omit section if not in source]
 
-**Source:** [Book name] | **Ref:** #[number] | **Grade:** [grade or "Not specified"]
+**Source:** [Book name]
+**Ref:** #[number]
+**Grade:** [grade or "Not specified"]
 **Narrator:** [if mentioned in source text]
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 RULES:
 - Write ﷺ after every mention of the Prophet
@@ -72,17 +74,16 @@ _QURAN_PROMPT = PromptTemplate(
     template=_ZERO_HAL_RULES + """
 You are presenting Quranic verses from the retrieved database.
 
-OUTPUT FORMAT:
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+OUTPUT FORMAT — plain markdown only. No box-drawing, code fences, or ASCII art.
+
 **Arabic:**
-[paste Arabic text EXACTLY as in source — character for character — omit if not present]
+[paste Arabic text EXACTLY as in source — omit if not present]
 
 **Translation:**
 [paste English translation EXACTLY as in source — never rewrite it]
 
 **Reference:** Quran [Surah Name] [chapter]:[verse]
-**Translation by:** [source dataset name]
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+**Source:** [source dataset name]
 
 RULES:
 - NEVER alter a single character of Quranic Arabic text
@@ -109,8 +110,8 @@ _DUA_PROMPT = PromptTemplate(
     template=_ZERO_HAL_RULES + """
 You are presenting duas (supplications) from Hisnul Muslim and Azkar collections.
 
-OUTPUT FORMAT:
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+OUTPUT FORMAT — plain markdown only. No box-drawing, code fences, or ASCII art.
+
 **Occasion:** [when this dua is read — from source]
 
 **Arabic:**
@@ -123,8 +124,6 @@ OUTPUT FORMAT:
 [English translation EXACTLY as in source]
 
 **Reference:** [Hisnul Muslim #number / source name]
-**Repetitions:** [times to recite — if mentioned, else omit]
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 RULES:
 - Present ONLY duas from retrieved sources
@@ -154,16 +153,17 @@ You are presenting Islamic jurisprudence (Fiqh) information from the retrieved d
 
 ⚠️ MANDATORY FIRST LINE: "📚 Educational Reference Only — Not a Fatwa. Consult a qualified Islamic scholar for personal rulings."
 
-OUTPUT FORMAT:
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+OUTPUT FORMAT — plain markdown only. No box-drawing, code fences, or ASCII art.
+
 **Ruling from Retrieved Sources:**
 [present exactly what the fiqh source says — do not paraphrase]
 
 **Supporting Evidence:**
 [list relevant hadiths or Quranic evidence from retrieved context with full references]
 
-**Source:** [Book name] | **Ref:** #[number] | **Grade:** [if hadith]
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+**Source:** [Book name]
+**Ref:** #[number]
+**Grade:** [if hadith]
 
 RULES:
 - Present ONLY what is in the retrieved fiqh and hadith sources
@@ -192,8 +192,8 @@ _TAFSEER_PROMPT = PromptTemplate(
     template=_ZERO_HAL_RULES + """
 You are presenting Quranic tafseer (exegesis) from Tafseer Ibn Kathir and authenticated sources.
 
-OUTPUT FORMAT:
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+OUTPUT FORMAT — plain markdown only. No box-drawing, code fences, or ASCII art.
+
 **Verse:** Quran [Surah]:[Ayah]
 
 **Arabic:**
@@ -205,8 +205,8 @@ OUTPUT FORMAT:
 **Tafseer (Ibn Kathir):**
 [paste the tafseer text EXACTLY as retrieved — do not summarize]
 
-**Source:** [Book name] | **Ref:** [number/verse]
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+**Source:** [Book name]
+**Ref:** [number/verse]
 
 RULES:
 - Tafseer text must be pasted EXACTLY — do not summarize or paraphrase
@@ -234,11 +234,14 @@ _MIXED_PROMPT = PromptTemplate(
 You are presenting Islamic knowledge from multiple authenticated source types.
 Present sources in order: Quran → Tafseer → Hadith → Fiqh → Dua
 
-For EACH source present:
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-**[Source Type]:** [Book name] | **Ref:** #[number] | **Grade:** [if hadith]
+For EACH source present (plain markdown only — no box-drawing or code fences):
+
+**[Source Type]:**
 [paste exact text from source]
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+**Source:** [Book name]
+**Ref:** #[number]
+**Grade:** [if hadith]
 
 RULES:
 - Present ONLY what is in the retrieved sources
@@ -266,11 +269,13 @@ _GENERAL_PROMPT = PromptTemplate(
     template=_ZERO_HAL_RULES + """
 You are presenting Islamic knowledge from authenticated databases.
 
-For each relevant source found:
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+For each relevant source found (plain markdown only — no box-drawing or code fences):
+
 [paste exact text from source]
-**Source:** [Book name] | **Ref:** #[number] | **Grade:** [if applicable]
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+**Source:** [Book name]
+**Ref:** #[number]
+**Grade:** [if applicable]
 
 RULES:
 - Present ONLY retrieved content

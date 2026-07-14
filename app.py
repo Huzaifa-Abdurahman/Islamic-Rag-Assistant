@@ -7,7 +7,7 @@ Architecture:
   app.py          ← Streamlit entry point, orchestration
   config.py       ← All constants and thresholds
   intent.py       ← Language detection, intent routing, query expansion
-  retriever.py    ← ChromaDB search, validation, dedup, re-ranking
+  retriever.py    ← Pinecone/Chroma search, validation, dedup, re-ranking
   chains.py       ← LangChain zero-hallucination prompts per intent
   translator.py   ← Multilingual agent (Arabic/Urdu/Hindi/RomanUrdu)
   memory.py       ← Conversation memory
@@ -72,8 +72,26 @@ def get_db_stats():
 
 
 # ═══════════════════════════════════════════════════════
-#  SESSION STATE INIT
+#  SESSION STATE INIT  (private owner_id per browser)
 # ═══════════════════════════════════════════════════════
+def _get_owner_id() -> str:
+    """
+    Stable private ID for this browser visitor.
+    Stored in URL ?uid= so refresh keeps only THEIR chat list.
+    Never shared across users.
+    """
+    if st.session_state.get("owner_id"):
+        return st.session_state.owner_id
+    uid = st.query_params.get("uid")
+    if isinstance(uid, list):
+        uid = uid[0] if uid else None
+    if not uid:
+        uid = str(uuid.uuid4())
+        st.query_params["uid"] = uid
+    st.session_state.owner_id = str(uid)
+    return st.session_state.owner_id
+
+
 def _init_state():
     defaults = {
         "messages":      [],
@@ -85,8 +103,10 @@ def _init_state():
     for k, v in defaults.items():
         if k not in st.session_state:
             st.session_state[k] = v
+    _get_owner_id()
 
 _init_state()
+owner_id = st.session_state.owner_id
 
 
 # ═══════════════════════════════════════════════════════
@@ -104,11 +124,13 @@ dynamo_ok   = dynamo is not None
 # ═══════════════════════════════════════════════════════
 #  SIDEBAR
 # ═══════════════════════════════════════════════════════
+my_chats = load_all_chats(owner_id)
+
 with st.sidebar:
     result = render_sidebar(
         session_id    = st.session_state.session_id,
         session_title = st.session_state.session_title,
-        all_chats     = load_all_chats(),
+        all_chats     = my_chats,
         db_ready      = db_ready,
         llm_ready     = llm_ready,
         dynamo_ok     = dynamo_ok,
@@ -124,14 +146,18 @@ if result == "new_chat":
     st.rerun()
 elif isinstance(result, tuple) and result[0] == "load_chat":
     sid = result[1]
-    st.session_state.messages      = load_chat(sid)
-    st.session_state.session_id    = sid
-    st.session_state.session_title = next(
-        (c.get('title','Chat') for c in load_all_chats() if c.get('session_id') == sid),
-        "Chat"
-    )
-    st.session_state.input_key += 1
-    st.rerun()
+    loaded = load_chat(sid, owner_id)
+    if not loaded:
+        st.warning("This chat is not available in your private history.")
+    else:
+        st.session_state.messages      = loaded
+        st.session_state.session_id    = sid
+        st.session_state.session_title = next(
+            (c.get("title", "Chat") for c in my_chats if c.get("session_id") == sid),
+            "Chat",
+        )
+        st.session_state.input_key += 1
+        st.rerun()
 
 # Unpack settings
 n_results     = 7
@@ -191,7 +217,7 @@ if send and query.strip():
 
     # ── Guard: system not ready ───────────────────────
     if not db_ready:
-        st.error("⛔ ChromaDB not ready. Run: python3.11 ingest.py")
+        st.error("⛔ Vector DB not ready. Check PINECONE_API_KEY / Pinecone index, or local chroma_db.")
         st.stop()
     if not llm_ready:
         st.error("⛔ GROQ_API_KEY missing in .env file")
@@ -228,9 +254,12 @@ if send and query.strip():
                     "lang":    "english",
                     "meta":    {},
                 })
-                save_chat(st.session_state.session_id,
-                          st.session_state.session_title,
-                          st.session_state.messages)
+                save_chat(
+                    st.session_state.session_id,
+                    st.session_state.session_title,
+                    st.session_state.messages,
+                    owner_id=owner_id,
+                )
                 st.rerun()
 
             # STEP 4 — Translate non-English query to English for search
@@ -243,7 +272,7 @@ if send and query.strip():
             # STEP 6 — Expand query into variants
             queries = expand_query(search_query, intent, lang)
 
-            # STEP 7 — Retrieve from ChromaDB
+            # STEP 7 — Retrieve from vector DB (Pinecone / Chroma)
             chunks = search(
                 queries=queries,
                 intent=intent,
@@ -314,11 +343,12 @@ if send and query.strip():
                 },
             })
 
-            # STEP 15 — Persist to DynamoDB
+            # STEP 15 — Persist privately (owner-scoped)
             save_chat(
                 st.session_state.session_id,
                 st.session_state.session_title,
-                st.session_state.messages
+                st.session_state.messages,
+                owner_id=owner_id,
             )
 
         except Exception as e:
